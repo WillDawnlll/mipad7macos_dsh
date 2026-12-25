@@ -570,10 +570,14 @@ if hid_abi_path.is_file():
         (hdk_dir / 'IOHIDDevice.h').write_text('\n'.join(hdk_lines) + '\n')
     # IOHIDEventTypes.h / IOHIDEventFieldDefs.h are not in the upstream IOHIDFamily
     # tree that the script clones; provide the Apple APSL headers from the device repo.
+    _dev_root = Path(os.environ.get('UNIXNU_DEVICE', '')) if os.environ.get('UNIXNU_DEVICE') else None
     for _hdr_name in ('IOHIDEventTypes.h', 'IOHIDEventFieldDefs.h'):
-        _src = ROOT / 'drivers/ShengHidInput' / _hdr_name
+        _candidates = [ROOT / 'drivers/ShengHidInput' / _hdr_name]
+        if _dev_root:
+            _candidates.append(_dev_root / 'drivers/ShengHidInput' / _hdr_name)
+        _src = next((p for p in _candidates if p.is_file()), None)
         _dst = hid_inc / 'IOKit/hid' / _hdr_name
-        if _src.is_file() and not _dst.exists():
+        if _src and not _dst.exists():
             _dst.symlink_to(_src)
     # On macOS host SDKs, -idirafter <MacOSX.sdk>/usr/include exposes userspace MacTypes.h which
     # redefines AbsoluteTime/Boolean/Debugger from XNU's libkern/OSTypes.h. Provide a kernel-safe shim.
