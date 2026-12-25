@@ -142,7 +142,19 @@ jobs:
           set -euo pipefail
           ./unixnu fetch sm7675 -D ../device
 
+      - name: restore Data seed cache
+        id: seed-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: UniXNU/build/macos-data-seed
+          key: uke128-data-seed-v1
+          restore-keys: uke128-data-seed-
+
+      - name: expose Data seed path
+        run: echo "UKE_DATA_SEED=$GITHUB_WORKSPACE/UniXNU/build/macos-data-seed/data.dbr" >> "$GITHUB_ENV"
+
       - name: build fresh 80 GiB Data seed (skip Setup + auto-login)
+        if: steps.seed-cache.outputs.cache-hit != 'true'
         working-directory: UniXNU
         env:
           SEED_PASSWORD: ${{ secrets.UNIXNU_SEED_PASSWORD }}
@@ -177,6 +189,13 @@ jobs:
           rm -f "$OS"
           df -h
           echo "UKE_DATA_SEED=$GITHUB_WORKSPACE/UniXNU/build/macos-data-seed/data.dbr" >> "$GITHUB_ENV"
+
+      - name: save Data seed cache
+        if: steps.seed-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: UniXNU/build/macos-data-seed
+          key: uke128-data-seed-v1
 
       - name: upload fresh Data seed for inspection
         uses: actions/upload-artifact@v4
