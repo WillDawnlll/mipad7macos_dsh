@@ -136,6 +136,12 @@ jobs:
       # entered Setup Assistant with no local account (docs/BRINGUP-MACOS27-UKE-20261219.md
       # section 1.6). Build the 80 GiB Data seed in-run with a local administrator and
       # auto-login; the password comes from the repository secret UNIXNU_SEED_PASSWORD.
+      - name: fetch SM7675 SoC source into unixnu cache
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu fetch sm7675 -D ../device
+
       - name: build fresh 80 GiB Data seed (skip Setup + auto-login)
         working-directory: UniXNU
         env:
