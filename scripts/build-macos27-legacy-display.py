@@ -592,6 +592,7 @@ if hid_abi_path.is_file():
     ) if p.is_file())
     compile_cpp(hid_cpp, HID_OUT / 'NativeHidInput.o',
                 ('-I', str(hid_inc), '-idirafter', f'{macsdk}/usr/include',
+                 '-idirafter', f'{macsdk}/System/Library/Frameworks/IOKit.framework/Headers',
                  '-idirafter', f'{macsdk}/System/Library/Frameworks/Kernel.framework/Headers',
                  '-DNATIVE_HID_SOURCE_API=1', '-Wno-unused-private-field', '-Wno-deprecated-declarations'))
     kb_enabled = (KITS / 'KeyboardCover.cpp').is_file() and (KITS / 'KeyboardProbe.cpp').is_file()
@@ -599,6 +600,7 @@ if hid_abi_path.is_file():
     if kb_enabled:
         compile_cpp(KITS / 'KeyboardCover.cpp', HID_OUT / 'KeyboardCover.o',
                     ('-I', str(hid_inc), '-I', str(KITS), '-idirafter', f'{macsdk}/usr/include',
+                     '-idirafter', f'{macsdk}/System/Library/Frameworks/IOKit.framework/Headers',
                      '-idirafter', f'{macsdk}/System/Library/Frameworks/Kernel.framework/Headers',
                      '-DXNU_TARGET_OS_OSX=1', '-DNATIVE_HID_SOURCE_API=1',
                      '-Wno-unused-private-field', '-Wno-deprecated-declarations'))
