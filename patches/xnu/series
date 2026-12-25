@@ -256,7 +256,9 @@ zzzzzzzzzz-sheng-sigp-reinit-assert.patch
 
 # macos-awdl-wifip2pd-unblock: remove /usr/libexec/wifip2pd from native_deny_exec so
 # real macOS 27 wifip2pd starts and drives awdl0 / AirDrop.
-../xnu-12377/macos-awdl-wifip2pd-unblock.patch
+# SKIPPED (zz324 CI, 2026-12-22): macos-droidvm-k27-parity.patch of UniXNU@macos never lists
+# wifip2pd in native_deny_exec, so this hunk's context does not exist and git apply rejects it.
+# ../xnu-12377/macos-awdl-wifip2pd-unblock.patch
 
 # uke-shutdown-howto: publish reboot_kernel(howto) before kIOMessageSystemPagingOff so
 # UkeSleep's shutdown watchdog distinguishes RB_HALT (PSCI SYSTEM_OFF) vs reboot (SYSTEM_RESET).

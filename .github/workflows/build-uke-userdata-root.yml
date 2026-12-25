@@ -1,0 +1,230 @@
+name: build-uke-userdata-root
+
+# v3 companion workflow: assemble the 105.85 GiB userdata root image for the
+# 128 GB uke (OS 14.49 GB + SystemOS 2.92 GB + App 54.5 MB + root-policy hash
+# tables). docs/BRINGUP-MACOS27-UKE-20261219.md section 4 requires this image
+# before the first macOS root boot. A standard macOS runner only has ~14 GB
+# free until Xcode/simulators are removed, so this job frees disk first, builds
+# the image, deletes raw IPSW inputs, splits the result into <2 GiB pieces and
+# publishes them to the uke128-userdata-root GitHub Release.
+
+on:
+  workflow_dispatch:
+  repository_dispatch:
+    types: [uke128-userdata]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: uke128-userdata-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  userdata-root:
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+
+      - name: Check out UniXNU
+        uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/UniXNU
+          ref: daafee36c6f16d3d0734cf403170e074755ea6cb
+          path: UniXNU
+          submodules: recursive
+
+      - name: Check out the SM7675 SoC layer
+        uses: actions/checkout@v4
+        with:
+          repository: Allenwdk/UniXNU-sm7675-common
+          ref: 98618c197e789acfd7ac6755ad23bf7e04881780
+          path: UniXNU-sm7675-common
+
+      - name: Check out the device firmware
+        uses: actions/checkout@v4
+        with:
+          repository: Allenwdk/uefi-uke
+          path: uefi-uke
+          submodules: recursive
+
+      - name: Free runner disk space
+        run: |
+          set -x
+          df -h
+          sudo rm -rf /Applications/Xcode*.app
+          sudo rm -rf /Library/Developer/CoreSimulator /Library/Developer/Xcode/DerivedData
+          sudo rm -rf "$HOME/Library/Developer/CoreSimulator" "$HOME/Library/Developer/Xcode/DerivedData"
+          sudo rm -rf "/Applications/Android Studio.app" "$HOME/.android" /Library/Android
+          brew cleanup -s || true
+          df -h
+
+      - name: Tools
+        run: |
+          set -eux
+          brew install blacktop/tap/ipsw
+          df -h
+
+      - name: Configure uke-macos_defconfig
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu defconfig uke-macos_defconfig -D ../device
+          test -d out/uke/macos-27.3-uke/uke-macos/tree/scripts/policies/26C5035r
+
+      - name: Fetch IPSW disk images (OS, SystemOS, App)
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu ipsw fetch OS Cryptex1,SystemOS Cryptex1,AppOS -D ../device | tee /tmp/ipsw-fetch.txt
+          ls -lh out/ipsw/26C5035r/
+          df -h
+
+      - name: Decrypt AEA members and generate root-policy block hash tables
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          PYTHONPATH=scripts python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json, struct, sys
+          from unixnu.ipsw import decrypt_aea
+          cache = Path('out/ipsw/26C5035r')
+          for name in ('141-22233-021.dmg.aea', '141-22145-021.dmg.aea'):
+              p = cache / name
+              if not p.is_file():
+                  sys.exit(f'missing {p}')
+              plain = decrypt_aea(p)
+              print('decrypted', plain)
+              p.unlink(missing_ok=True)
+          pairs = [
+              ('OS', '141-22233-021.dmg'),
+              ('SystemOS', '141-22145-021.dmg'),
+              ('App', '141-22106-021.dmg'),
+          ]
+          policy_root = Path('out/uke/macos-27.3-uke/uke-macos/tree/scripts/policies/26C5035r')
+          for name, filename in pairs:
+              img = cache / filename
+              policy = policy_root / name
+              verification = json.loads((policy / 'verification.json').read_text())
+              header = (policy / 'manifest.header.bin').read_bytes()
+              if len(header) < 160 or header[:8] != b'VROOT01':
+                  sys.exit(f'{name}: bad signed header')
+              image_bytes, expected_blocks = struct.unpack_from('<QQ', header, 24)
+              expected_image_sha = header[56:88].hex()
+              expected_table_sha = header[88:120].hex()
+              if img.stat().st_size != image_bytes:
+                  sys.exit(f'{name}: size {img.stat().st_size} != header {image_bytes}')
+              out = policy / 'hashes.bin'
+              image_hash = hashlib.sha256()
+              table_hash = hashlib.sha256()
+              blocks = 0
+              tmp = out.with_suffix('.tmp')
+              with img.open('rb') as src, tmp.open('wb') as dst:
+                  while True:
+                      chunk = src.read(4096)
+                      if not chunk:
+                          break
+                      if len(chunk) != 4096:
+                          sys.exit(f'{name}: image is not 4096-byte aligned')
+                      image_hash.update(chunk)
+                      digest = hashlib.sha256(chunk).digest()
+                      table_hash.update(digest)
+                      dst.write(digest)
+                      blocks += 1
+              if blocks != expected_blocks or blocks != verification['blocks_verified']:
+                  sys.exit(f'{name}: block count {blocks} != {expected_blocks}/{verification["blocks_verified"]}')
+              if image_hash.hexdigest() != verification['image_sha256'] or image_hash.hexdigest() != expected_image_sha:
+                  sys.exit(f'{name}: image sha256 mismatch')
+              if table_hash.hexdigest() != expected_table_sha:
+                  sys.exit(f'{name}: table sha256 {table_hash.hexdigest()} != header {expected_table_sha}')
+              tmp.replace(out)
+              print(f'{name}: {blocks} blocks, image {image_hash.hexdigest()}, table {table_hash.hexdigest()}, hashes.bin {out.stat().st_size} bytes')
+          PY
+          df -h
+
+      - name: Build userdata-root.img
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu userdata -D ../device
+          ls -lh out/uke/macos-27.3-uke/uke-macos/userdata/
+          cat out/uke/macos-27.3-uke/uke-macos/userdata/userdata-root.json
+          df -h
+
+      - name: Drop raw IPSW images and split userdata-root.img
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          UD=out/uke/macos-27.3-uke/uke-macos/userdata/userdata-root.img
+          test -s "$UD"
+          rm -f out/ipsw/26C5035r/141-22233-021.dmg out/ipsw/26C5035r/141-22145-021.dmg out/ipsw/26C5035r/141-22106-021.dmg
+          rm -rf out/feeds build
+          PYTHONPATH=scripts python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          root = Path('..').resolve()
+          ud = Path('out/uke/macos-27.3-uke/uke-macos/userdata/userdata-root.img')
+          report = Path('out/uke/macos-27.3-uke/uke-macos/userdata/userdata-root.json')
+          out_dir = root / 'userdata-release'
+          out_dir.mkdir(parents=True, exist_ok=True)
+          sha = hashlib.sha256()
+          with ud.open('rb') as f:
+              while True:
+                  chunk = f.read(64 << 20)
+                  if not chunk:
+                      break
+                  sha.update(chunk)
+          (out_dir / 'userdata-root.img.sha256').write_text(f'{sha.hexdigest()}  userdata-root.img\n')
+          (out_dir / 'userdata-root.json').write_text(report.read_text())
+          part_size = 1900 * 1000 * 1000
+          index = 0
+          total = 0
+          out = None
+          remaining = 0
+          with ud.open('rb') as f:
+              while True:
+                  chunk = f.read(64 << 20)
+                  if not chunk:
+                      break
+                  while chunk:
+                      if out is None:
+                          path = out_dir / f'userdata-root.img.part-{index:02d}'
+                          out = path.open('wb')
+                          index += 1
+                          remaining = part_size
+                      take = min(len(chunk), remaining)
+                      out.write(chunk[:take])
+                      total += take
+                      remaining -= take
+                      chunk = chunk[take:]
+                      if remaining == 0:
+                          out.close()
+                          out = None
+          if out is not None:
+              out.close()
+          print('parts', index, 'bytes', total)
+          PY
+          rm -f "$UD"
+          ls -lh ../userdata-release
+          df -h
+
+      - name: Publish split userdata-root to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG=uke128-userdata-root
+          if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "uke 128GB macOS 27.3 userdata-root (split)" \
+              --notes "userdata-root.img for Xiaomi Pad 7 (uke), 128 GB unit (105.85 GiB userdata partition). Download all userdata-root.img.part-* files and concatenate them in order, then verify userdata-root.img.sha256. userdata-root.json records windows and object hashes."
+          fi
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber userdata-release/*

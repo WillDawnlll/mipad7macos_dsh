@@ -1,0 +1,440 @@
+name: build-uke-128gb-images
+
+# One run for the 128 GB uke unit (zz324):
+#  - same checkouts and tool chain as the author's build-kernel-min.yml (UniXNU@macos, SoC feeds pin, uefi-uke main)
+#  - replicates build-kernel-min.yml's two-pass kernel flow first: Pass 1 builds bootstrap_defconfig to get the
+#    candidate kernel, which is staged as the XNU symbol checkpoint (build/xnu/checkpoints/native-4k-user-abi)
+#    and the prelink candidates; without it the LTO archive builders cannot read XNU symbol names on a fresh tree
+#  - passes the freshly built 80 GiB macOS Data seed (release asset uke128-inputs/data.dbr) as
+#    --data-ramdisk, which CONFIG_XNU_OWNER_DATA_MOUNT requires
+#  - rebuilds vendor_boot_a from the unit's own stock vendor_boot_a.img backup with payload.img as ramdisk
+#  - uploads boot.img, payload.img, kernel.macho, manifest and vendor_boot.img
+
+on:
+  workflow_dispatch:
+  repository_dispatch:
+    types: [uke128-build]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uke128-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+
+      - name: Check out UniXNU
+        uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/UniXNU
+          ref: daafee36c6f16d3d0734cf403170e074755ea6cb
+          path: UniXNU
+          submodules: recursive
+
+      - name: Check out the SM7675 SoC layer
+        uses: actions/checkout@v4
+        with:
+          repository: Allenwdk/UniXNU-sm7675-common
+          ref: 98618c197e789acfd7ac6755ad23bf7e04881780
+          path: UniXNU-sm7675-common
+
+      - name: Check out the device firmware
+        uses: actions/checkout@v4
+        with:
+          repository: Allenwdk/uefi-uke
+          path: uefi-uke
+          submodules: recursive
+
+      # Verified on hardware (docs/BRINGUP-MACOS27-UKE-20261219.md §1.1):
+      # with UKE_VENDOR_HW=0 the build must not reference the untracked stock
+      # RawFiles/SecParti.cfg, and PlatformPeiLibNull avoids the OS3 XBL
+      # EFI_KERNEL_PROTOCOL SEC exception. Upstream PR: TongHuaQWQ/uefi-uke#7.
+      - name: apply verified uke UEFI fixes (gate SecParti.cfg, PlatformPeiLibNull)
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          raw = pathlib.Path('uefi-uke/Platforms/Xiaomi/ukePkg/Include/RAW.inc')
+          s = raw.read_text()
+          if '!if $(UKE_VENDOR_HW) == 1' not in s:
+              block = '  FILE FREEFORM = A1E235DE-E825-4591-9623-C43175811826 {\n    SECTION UI = "SecParti.cfg"\n    SECTION RAW = Binaries/uke/RawFiles/SecParti.cfg\n  }'
+              if block not in s:
+                  raise SystemExit('RAW.inc: SecParti block not found')
+              s = s.replace(block, '!if $(UKE_VENDOR_HW) == 1\n' + block + '\n!endif', 1)
+              raw.write_text(s)
+              print('patched RAW.inc: gated SecParti.cfg behind UKE_VENDOR_HW')
+          else:
+              print('RAW.inc: SecParti gate already present')
+          dsc = pathlib.Path('uefi-uke/Platforms/Xiaomi/ukePkg/uke.dsc')
+          d = dsc.read_text()
+          override = 'PlatformPeiLib|SiliciumNullPkg/Library/PlatformPeiLibNull/PlatformPeiLibNull.inf'
+          if override not in d:
+              anchor = '  MemoryMapLib|ukePkg/Library/MemoryMapLib/MemoryMapLib.inf\n'
+              if anchor not in d:
+                  raise SystemExit('uke.dsc: MemoryMapLib anchor not found')
+              d = d.replace(anchor, anchor + '  ' + override + '\n', 1)
+              dsc.write_text(d)
+              print('patched uke.dsc: PlatformPeiLib -> PlatformPeiLibNull')
+          else:
+              print('uke.dsc: PlatformPeiLibNull already present')
+          PY
+
+      - name: tools
+        run: |
+          brew install dtc llvm lld cmake ninja mtools unifdef bison pkgconf blacktop/tap/ipsw
+          {
+            echo "/opt/homebrew/opt/llvm/bin"
+            echo "/opt/homebrew/opt/lld/bin"
+            echo "/opt/homebrew/opt/bison/bin"
+          } >> "$GITHUB_PATH"
+
+      - name: layout
+        working-directory: device
+        run: |
+          ok=1
+          for path in ../UniXNU/unixnu ../UniXNU/scripts/unixnu/cli.py \
+                      ../UniXNU-sm7675-common/soc.toml \
+                      ../uefi-uke/Resources/Configs/uke.toml \
+                      ../uefi-uke/Platforms/Xiaomi/ukePkg/uke.dsc \
+                      ../uefi-uke/Resources/Scripts/mkbootimg.py; do
+            [ -e "$path" ] || { echo "missing checkout path: $path"; ok=0; }
+          done
+          [ "$ok" = 1 ]
+
+      - name: platform seed
+        env:
+          seed: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          if ! [[ "$seed" =~ ^[0-9a-fA-F]{8}$ ]]; then
+            echo 'Set the repository secret UNIXNU_UNIQUE_CHIP_ID: the platform seed of the device, 8 hex digits.' >&2
+            exit 1
+          fi
+
+      - name: fetch build inputs (stock vendor_boot_a only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p inputs
+          gh release download uke128-inputs -R "$GITHUB_REPOSITORY" -D inputs -p vendor_boot_a.img --clobber
+          ls -l inputs
+          shasum -a 256 inputs/vendor_boot_a.img
+
+      # v3: the old release seed was made without --skip-setup/--user, so first boot
+      # entered Setup Assistant with no local account (docs/BRINGUP-MACOS27-UKE-20261219.md
+      # section 1.6). Build the 80 GiB Data seed in-run with a local administrator and
+      # auto-login; the password comes from the repository secret UNIXNU_SEED_PASSWORD.
+      - name: build fresh 80 GiB Data seed (skip Setup + auto-login)
+        working-directory: UniXNU
+        env:
+          SEED_PASSWORD: ${{ secrets.UNIXNU_SEED_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SEED_PASSWORD:-}" ]; then
+            echo 'Set repository secret UNIXNU_SEED_PASSWORD: initial password for local admin unixnu.' >&2
+            exit 1
+          fi
+          ./unixnu ipsw fetch OS -D ../device | tee /tmp/os-member.txt
+          OS=$(tail -1 /tmp/os-member.txt)
+          case "$OS" in
+            *.aea)
+              PLAIN=$(PYTHONPATH=scripts python3 -c 'import pathlib,sys; from unixnu.ipsw import decrypt_aea; print(decrypt_aea(pathlib.Path(sys.argv[1])))' "$OS" | tail -1)
+              rm -f "$OS"
+              OS="$PLAIN"
+              ;;
+          esac
+          test -f "$OS"
+          echo "OS image: $OS"
+          # Official script carries the macos-26 wait_for_container retry (30 s).
+          curl -fsSL https://raw.githubusercontent.com/UniXNU/UniXNU/main/scripts/seed-data-grow.py -o scripts/seed-data-grow.py
+          mkdir -p build/macos-data-seed
+          sudo python3 scripts/make-macos-data-seed.py "$OS" build/macos-data-seed/data.dbr \
+            --gib 80 \
+            --volume-uuid BB2462E2-040E-4F82-9C69-CACB7A872551 \
+            --skip-setup \
+            --user "unixnu:${SEED_PASSWORD}" \
+            --auto-login
+          ls -lh build/macos-data-seed/data.dbr
+          shasum -a 256 build/macos-data-seed/data.dbr | tee build/macos-data-seed/data.dbr.sha256
+          rm -f "$OS"
+          df -h
+          echo "UKE_DATA_SEED=$GITHUB_WORKSPACE/UniXNU/build/macos-data-seed/data.dbr" >> "$GITHUB_ENV"
+
+      # Newer runner clang rejects warning names the archive recipes pass with -Werror (unknown
+      # -Wno-... is an error there). Same shim as build-kernel-min.yml, applied to every recipe that
+      # carries the anchor; runner-workspace only, no repository change.
+      - name: tolerate newer clang warning names in the archive recipes
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          roots = ['UniXNU/scripts', 'device/scripts']
+          for root in roots:
+              for p in sorted(pathlib.Path(root).glob('*.py')):
+                  s = p.read_text()
+                  if "'-Wno-unused-parameter'" in s and '-Wno-unknown-warning-option' not in s:
+                      p.write_text(s.replace("'-Wno-unused-parameter'", "'-Wno-unused-parameter', '-Wno-unknown-warning-option'"))
+                      print('patched:', p)
+          p = pathlib.Path('UniXNU/scripts/build-arm-driver.py')
+          if p.is_file():
+              s = p.read_text()
+              if "kits/uke" not in s and "'-I', str(ROOT / 'kits/sheng')" in s:
+                  p.write_text(s.replace("'-I', str(ROOT / 'kits/sheng')", "'-I', str(ROOT / 'kits/uke'), '-I', str(ROOT / 'kits/sheng')", 1))
+                  print('patched kits/uke include:', p)
+          PY
+
+      # Every driver module is a symlink in the build tree (tree/drivers/Adreno740 ->
+      # device/drivers/Adreno740). NativeAdrenoAccelerator.cpp includes
+      # "../AdrenoMetal/OriginalAcceleratorABI.h": the kernel follows the Adreno740 symlink
+      # first and then applies "..", landing in device/drivers/AdrenoMetal, which does not
+      # exist (the header lives in UniXNU/drivers/AdrenoMetal via tree/drivers/AdrenoMetal).
+      # Include the header by name and put the AdrenoMetal driver directory on the search path.
+      - name: fix the symlinked ../AdrenoMetal include of the Adreno740 accelerator
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          src = pathlib.Path('device/drivers/Adreno740/NativeAdrenoAccelerator.cpp')
+          if src.is_file():
+              s = src.read_text()
+              if '#include "../AdrenoMetal/OriginalAcceleratorABI.h"' in s:
+                  src.write_text(s.replace('#include "../AdrenoMetal/OriginalAcceleratorABI.h"', '#include "OriginalAcceleratorABI.h"'))
+                  print('rewrote include:', src)
+          anchor = "'-I', str(ROOT / '.cache/xnu-work/osfmk')]"
+          needle = "'-I', str(ROOT / 'drivers/AdrenoMetal'), '-I', str(ROOT / '.cache/xnu-work/osfmk')]"
+          # The build-report hash did sha(source.resolve().parent.parent / 'AdrenoMetal/...'), which
+          # resolves the Adreno740 symlink to device/drivers/Adreno740 first and then looks for a
+          # sibling device/drivers/AdrenoMetal that does not exist. Go through the tree path instead.
+          bad_sha = "sha(source.resolve().parent.parent / 'AdrenoMetal/OriginalAcceleratorABI.h')"
+          good_sha = "sha(ROOT / 'drivers/AdrenoMetal/OriginalAcceleratorABI.h')"
+          for sp in ['UniXNU/scripts/build-adreno740-accelerator.py', 'device/scripts/build-adreno740-accelerator.py']:
+              p = pathlib.Path(sp)
+              if not p.is_file():
+                  continue
+              s = p.read_text()
+              before = s
+              if needle not in s and anchor in s:
+                  s = s.replace(anchor, needle, 1)
+                  print('added AdrenoMetal include dir:', p)
+              if bad_sha in s:
+                  s = s.replace(bad_sha, good_sha)
+                  print('fixed build-report header path:', p)
+              if s != before:
+                  p.write_text(s)
+          PY
+
+      # drivers/Ath12kWifi/deps and drivers/QcomIris/deps are gitignored, so a fresh checkout has
+      # no Linux / FreeBSD / supplicant sources to build the ath12k Wi-Fi stack or the Iris VPU
+      # sources. prepare-ath11k.py fails right away on the missing deps/linux, and every other
+      # prepare-*.py run by prepare.sh calls fetch-sources.py --check; the Iris block in
+      # build-macos27-legacy-display.py requires deps/linux/drivers/media/platform/qcom/iris/*.
+      # Fetch both pinned source sets (kernel.org sparse clones + w1.fi tarball) here.
+      - name: fetch pinned ath12k wifi and iris sources (deps/ are gitignored)
+        run: |
+          set -euo pipefail
+          python3 device/drivers/Ath12kWifi/tools/fetch-sources.py
+          python3 device/drivers/QcomIris/tools/fetch-sources.py
+
+      # build-qca-bluetooth.py replays the XNU compile records verbatim. With the LTO config the
+      # records carry -flto (and -DBUILT_LTO=1) plus -MJ <record>.json, unlike the other archive
+      # recipes which strip the bitcode flags first (native_arguments / BITCODE_FLAGS in
+      # build-qcom-dwc3.py). Drop those flags here so the archive stays native. Also raise the
+      # failed-archive log tail from 30 to 400 lines: unixnu only printed the trailing warnings
+      # of archive-27, hiding the actual clang errors above them.
+      - name: keep the qca-bluetooth archive native (drop LTO record flags) and widen failed-archive log tail
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('device/scripts/build-qca-bluetooth.py')
+          s = p.read_text()
+          old = ("        if arg in ('-o', '-MF', '-MT', '-MQ', '-c', '-x') or arg.startswith('-Wp,-MMD,'):\n"
+                 "            if arg in ('-o', '-MF', '-MT', '-MQ', '-x'):\n"
+                 "                i += 2\n"
+                 "            else:\n"
+                 "                i += 1\n"
+                 "            continue\n")
+          bitcode = ("        if arg in ('-flto', '-fno-lto', '-emit-llvm', '-fembed-bitcode') or arg.startswith(('-flto=', '-fembed-bitcode')):\n"
+                     "            i += 1\n"
+                     "            continue\n")
+          new = bitcode + old.replace("'-o', '-MF', '-MT', '-MQ', '-c', '-x'", "'-o', '-MF', '-MT', '-MQ', '-MJ', '-c', '-x'").replace("'-o', '-MF', '-MT', '-MQ', '-x'", "'-o', '-MF', '-MT', '-MQ', '-MJ', '-x'")
+          if new in s:
+              print('build-qca-bluetooth.py: already patched')
+          elif old in s:
+              p.write_text(s.replace(old, new, 1))
+              print('build-qca-bluetooth.py: bitcode flags filtered')
+          else:
+              print('build-qca-bluetooth.py: compile_unit pattern NOT FOUND')
+          u = pathlib.Path('UniXNU/scripts/unixnu/util.py')
+          t = u.read_text()
+          if 'splitlines()[-30:]' in t:
+              u.write_text(t.replace('splitlines()[-30:]', 'splitlines()[-400:]'))
+              print('unixnu util.py: failure tail widened to 400 lines')
+          else:
+              print('unixnu util.py: tail pattern', 'already patched' if '[-400:]' in t else 'NOT FOUND')
+          PY
+
+      # Pass 1 of build-kernel-min.yml: bootstrap_defconfig links a 4 KiB XNU with none of this
+      # tree's archives. Its kernel.macho is the symbol checkpoint scripts/xnu_symbols.py prefers
+      # (the target config is LTO: XNU writes ltolink/nonltolink.filelist, not link.filelist).
+      - name: Pass 1 - bootstrap kernel (compile records + prelink candidate)
+        working-directory: UniXNU
+        env:
+          MAKEFLAGS: -k
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          set -euo pipefail
+          ./unixnu defconfig bootstrap_defconfig -D ../device
+          ./unixnu build kernel --skip-prelink -D ../device
+          BS=$(./unixnu status --json -D ../device | python3 -c 'import json,sys;print(json.load(sys.stdin)["output"])')
+          echo "UKE_BS_DIR=$BS" >> "$GITHUB_ENV"
+          echo "bootstrap output: $BS"
+          ls -l "$BS/kernel"
+          test -f "$BS/kernel/kernel.macho"
+          test -f "$BS/kernel/kernel.json"
+
+      - name: Stage the bootstrap kernel as checkpoint and prelink candidate
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu defconfig uke-macos_defconfig -D ../device
+          ./unixnu tree -D ../device
+          OUT=$(./unixnu status --json -D ../device | python3 -c 'import json,sys;print(json.load(sys.stdin)["output"])')
+          echo "target output: $OUT"
+          for dir in "$OUT/tree/build/xnu-prelink" "$OUT/tree/build/native-prelink"; do
+            mkdir -p "$dir"
+            for name in native-owner-mobile-graphics-candidate native-owner-ufs-cpu-desktop-v9-hid-init-candidate; do
+              cp "$UKE_BS_DIR/kernel/kernel.macho" "$dir/$name.macho"
+              cp "$UKE_BS_DIR/kernel/kernel.json"  "$dir/$name.json"
+            done
+          done
+          mkdir -p "$OUT/tree/build/xnu/checkpoints/native-4k-user-abi"
+          cp "$UKE_BS_DIR/kernel/kernel.macho" "$OUT/tree/build/xnu/checkpoints/native-4k-user-abi/kernel.macho"
+          ls -l "$OUT/tree/build/xnu/checkpoints/native-4k-user-abi/"
+
+      # check-uke.py (firmware preflight) reads the stock vendor_boot DTB at build/uke/uke.dtb
+      # under the assembled tree and writes build/uke/check.json next to it. The compiled
+      # device-tree/hardware.dtb is a different file; stage the stock DTB carried in the
+      # device repository's firmware/files/Resources/DTBs/uke.dtb.
+      - name: stage the stock uke DTB for the firmware preflight
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          OUT=$(./unixnu status --json -D ../device | python3 -c 'import json,sys;print(json.load(sys.stdin)["output"])')
+          mkdir -p "$OUT/tree/build/uke"
+          cp ../device/firmware/files/Resources/DTBs/uke.dtb "$OUT/tree/build/uke/uke.dtb"
+          ls -l "$OUT/tree/build/uke/uke.dtb"
+      # unixnu release takes the boot image DTB from [bootimg] dtb in board.toml
+      # (relative to the assembled tree) and ignores a --dtb argument; the board
+      # only declares [bootimg.image] and [[bootimg.dtb_node]], so pack stopped at
+      # "device tree (--dtb) not found: None". Declare the DTB staged above.
+      - name: declare the staged uke DTB as the boot image device tree
+        working-directory: device
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('board.toml')
+          s = p.read_text()
+          bootimg = s.split('\n[bootimg]\n', 1)
+          if len(bootimg) == 2 and any(line.split('=', 1)[0].strip() == 'dtb' for line in bootimg[1].split('\n[', 1)[0].splitlines()):
+              print('board.toml: [bootimg] dtb already declared')
+          else:
+              anchor = '[bootimg.image]\n'
+              if anchor not in s:
+                  raise SystemExit('board.toml: [bootimg.image] anchor not found')
+              if len(bootimg) == 2:
+                  raise SystemExit('board.toml: [bootimg] exists without dtb; refusing to insert a duplicate table')
+              s = s.replace(anchor, '[bootimg]\ndtb = "build/uke/uke.dtb"\n\n' + anchor, 1)
+              p.write_text(s)
+              print('board.toml: [bootimg] dtb = build/uke/uke.dtb')
+          PY
+
+      # docs/BRINGUP-MACOS27-UKE-20261219.md: the first boot has to carry data-reset=1 once so
+      # NativeRamBlock writes the payload's scratch-data.img into the Data window at the end of
+      # UFS; later boots use the plain xnu entry. payload.py turns [payload.install] into a
+      # second boot menu entry whose confirm choice appends confirm_args to the entry's args.
+      - name: add the Data-reset install entry to the payload boot menu
+        working-directory: device
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('board.toml')
+          s = p.read_text()
+          if '[payload.install]' in s:
+              print('board.toml: [payload.install] already present')
+          else:
+              if not s.endswith('\n'):
+                  s += '\n'
+              s += ('\n[payload.install]\n'
+                    'title = "Install macOS 27.3 (reset Data)"\n'
+                    'confirm = "Reset the Data volume and boot macOS?"\n'
+                    'confirm_titles = ["Reset Data and boot (data-reset=1)"]\n'
+                    'confirm_args = ["data-reset=1"]\n')
+              p.write_text(s)
+              print('board.toml: [payload.install] added (data-reset=1)')
+          PY
+      - name: package with fresh 80 GiB Data seed (auto-login)
+        working-directory: device
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # docs/BRINGUP-MACOS27-UKE-20261219.md section 2 verified boot args, layered on the board defaults:
+          #   -v -uketextconsole : without -uketextconsole the boot resets before graphics takes over (4/4)
+          #   gpu-metal=2        : replaces the board's gpu-metal=1
+          #   bluetooth=0        : replaces the board's bluetooth=1; BluetoothProbe.cpp returns when not enabled,
+          #                        and bluetooth=1 hard-hangs in BluetoothProbe::resources() (5/5)
+          #   native-ufs-mcq=0   : the board does not set it (default 1); UFS 4.0 writes stall with MCQ on
+          # --kernel-arg arguments come first and replace board args of the same name (payload.py:116-120).
+          # Merged line: 978 bytes; the data-reset=1 install choice appends 13 more (991, the cap is 1000).
+          scripts/package.sh --os macos-27.3-uke --uefi ../uefi-uke \
+            --data-ramdisk "$UKE_DATA_SEED" \
+            --kernel-arg=-v \
+            --kernel-arg=-uketextconsole \
+            --kernel-arg=gpu-metal=2 \
+            --kernel-arg=bluetooth=0 \
+            --kernel-arg=native-ufs-mcq=0
+
+      - name: vendor_boot from stock vendor_boot_a + payload ramdisk
+        run: |
+          set -euo pipefail
+          PAYLOAD=$(ls UniXNU/out/uke/*/*/payload/payload.img | head -1)
+          echo "payload: $PAYLOAD ($(stat -f%z "$PAYLOAD") bytes)"
+          mkdir -p out
+          python3 UniXNU/unixnu vendor_boot -D device \
+            --stock "$GITHUB_WORKSPACE/inputs/vendor_boot_a.img" \
+            --ramdisk "$PAYLOAD" \
+            -o "$GITHUB_WORKSPACE/out/vendor_boot.img"
+          ls -l out
+
+      - name: upload fresh Data seed for inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-seed-uke128
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            UniXNU/build/macos-data-seed/data.dbr
+            UniXNU/build/macos-data-seed/data.dbr.sha256
+
+      - name: images
+        uses: actions/upload-artifact@v4
+        with:
+          name: images-uke128
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            UniXNU/out/uke/*/*/boot/boot.img
+            UniXNU/out/uke/*/*/payload/payload.img
+            UniXNU/out/uke/*/*/kernel/kernel.macho
+            UniXNU/out/uke/*/*/package.manifest.json
+            out/vendor_boot.img
