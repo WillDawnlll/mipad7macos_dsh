@@ -78,7 +78,7 @@ jobs:
         run: |
           set -euo pipefail
           ./unixnu defconfig uke-macos_defconfig -D ../device
-          test -d out/uke/macos-27.3-uke/uke-macos/tree/scripts/policies/26C5035r
+          test -d ../device/scripts/policies/26C5035r
 
       - name: fetch SM7675 SoC source into unixnu cache
         working-directory: UniXNU
