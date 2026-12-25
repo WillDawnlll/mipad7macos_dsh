@@ -178,6 +178,16 @@ jobs:
           df -h
           echo "UKE_DATA_SEED=$GITHUB_WORKSPACE/UniXNU/build/macos-data-seed/data.dbr" >> "$GITHUB_ENV"
 
+      - name: upload fresh Data seed for inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-seed-uke128
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            UniXNU/build/macos-data-seed/data.dbr
+            UniXNU/build/macos-data-seed/data.dbr.sha256
+
       # Newer runner clang rejects warning names the archive recipes pass with -Werror (unknown
       # -Wno-... is an error there). Same shim as build-kernel-min.yml, applied to every recipe that
       # carries the anchor; runner-workspace only, no repository change.
@@ -422,15 +432,6 @@ jobs:
             -o "$GITHUB_WORKSPACE/out/vendor_boot.img"
           ls -l out
 
-      - name: upload fresh Data seed for inspection
-        uses: actions/upload-artifact@v4
-        with:
-          name: data-seed-uke128
-          retention-days: 3
-          if-no-files-found: error
-          path: |
-            UniXNU/build/macos-data-seed/data.dbr
-            UniXNU/build/macos-data-seed/data.dbr.sha256
 
       - name: images
         uses: actions/upload-artifact@v4
