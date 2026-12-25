@@ -61,14 +61,26 @@ jobs:
       - name: Host tools
         run: brew install openssl@3 ipsw
 
+      - name: restore Data seed cache
+        id: seed-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: UniXNU/build/macos-data-seed
+          key: uke128-data-seed-v1
+          restore-keys: uke128-data-seed-
+
       - name: Fetch the macOS 27.3 OS member
+        if: steps.seed-cache.outputs.cache-hit != 'true'
         working-directory: UniXNU
         run: |
           set -euo pipefail
           ./unixnu ipsw fetch OS -D ../UniXNU-uke | tee /tmp/os-member.txt
 
-      - name: Build the 192 GiB macOS Data seed
+      - name: Build the 80/192 GiB macOS Data seed
+        if: steps.seed-cache.outputs.cache-hit != 'true'
         working-directory: UniXNU
+        env:
+          SEED_PASSWORD: ${{ secrets.UNIXNU_SEED_PASSWORD }}
         run: |
           set -euo pipefail
           OS=$(tail -1 /tmp/os-member.txt)
@@ -84,16 +96,28 @@ jobs:
           # Sync official UniXNU/UniXNU scripts/seed-data-grow.py (adds wait_for_container 30s retry on macos-26).
           curl -fsSL https://raw.githubusercontent.com/UniXNU/UniXNU/main/scripts/seed-data-grow.py -o scripts/seed-data-grow.py
           mkdir -p build/macos-data-seed
+          if [ -z "${SEED_PASSWORD:-}" ]; then
+            echo 'Set repository secret UNIXNU_SEED_PASSWORD: initial password for local admin unixnu.' >&2
+            exit 1
+          fi
           sudo python3 scripts/make-macos-data-seed.py "$OS" build/macos-data-seed/data.dbr \
             --gib "${{ inputs.data_gib || '192' }}" \
-            --volume-uuid "${{ inputs.volume_uuid || 'BB2462E2-040E-4F82-9C69-CACB7A872551' }}"
+            --volume-uuid "${{ inputs.volume_uuid || 'BB2462E2-040E-4F82-9C69-CACB7A872551' }}" \
+            --skip-setup --user "unixnu:${SEED_PASSWORD}" --auto-login
           ls -lh build/macos-data-seed/data.dbr
           shasum -a 256 build/macos-data-seed/data.dbr | tee build/macos-data-seed/data.dbr.sha256
+
+      - name: save Data seed cache
+        if: steps.seed-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: UniXNU/build/macos-data-seed
+          key: uke128-data-seed-v1
 
       - name: Upload the macOS Data seed
         uses: actions/upload-artifact@v4
         with:
-          name: uke-macos-data-seed-192g
+          name: uke-macos-data-seed-${{ inputs.data_gib || '192' }}g
           path: |
             UniXNU/build/macos-data-seed/data.dbr
             UniXNU/build/macos-data-seed/data.dbr.sha256
