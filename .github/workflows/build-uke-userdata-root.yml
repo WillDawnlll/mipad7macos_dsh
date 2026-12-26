@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   userdata-root:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
