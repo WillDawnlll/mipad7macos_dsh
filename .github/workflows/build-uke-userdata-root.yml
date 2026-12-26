@@ -123,6 +123,15 @@ jobs:
               ('App', '141-22106-021.dmg'),
           ]
           policy_root = Path('out/uke/macos-27.3-uke/uke-macos/tree/scripts/policies/26C5035r')
+          device_policies = Path('../device/scripts/policies/26C5035r')
+          import shutil
+          for _name in ('OS', 'SystemOS', 'App'):
+              _src = device_policies / _name
+              _dst = policy_root / _name
+              _dst.mkdir(parents=True, exist_ok=True)
+              for _f in ('manifest.header.bin', 'trusted-key.bin', 'verification.json'):
+                  if (_src / _f).is_file():
+                      shutil.copy2(_src / _f, _dst / _f)
           for name, filename in pairs:
               img = cache / filename
               policy = policy_root / name
