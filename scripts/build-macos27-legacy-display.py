@@ -646,6 +646,10 @@ if hid_abi_path.is_file():
         hid_raw = hid_obj.read_bytes()
         hid_found = object_symbols(hid_raw)
         for vt_name in [n for n, _, k in hid_found if n.startswith('__ZTV') and k != 1 and '9MetaClassE' not in n]:
+            # UkeAlsHidService derives from IOHIDEventService, not IOHIDDevice; its vtable is
+            # shorter than the 334-slot IOHIDDevice table and is audited separately.
+            if vt_name == '__ZTV16UkeAlsHidService':
+                continue
             entries = object_vtable(hid_raw, hid_found, vt_name, len(hid_slots))
             require(all(entries), f'{vt_name}: at least the {len(hid_slots)} IOHIDDevice entries')
             for idx, (name, word) in enumerate(entries):
