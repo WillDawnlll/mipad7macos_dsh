@@ -614,7 +614,7 @@ if hid_abi_path.is_file():
                      '-idirafter', f'{macsdk}/System/Library/Frameworks/IOKit.framework/Headers',
                      '-idirafter', f'{macsdk}/System/Library/Frameworks/Kernel.framework/Headers',
                      '-DXNU_TARGET_OS_OSX=1', '-DNATIVE_HID_SOURCE_API=1',
-                     '-Wno-unused-private-field', '-Wno-deprecated-declarations'))
+                     '-Wno-unused-function', '-Wno-unused-private-field', '-Wno-deprecated-declarations'))
         hid_objects.append(HID_OUT / 'KeyboardCover.o')
     hid_bindings = {n: int(v, 16) + slide for n, v in hid_abi['bindings'].items()}
     by_div = {}
