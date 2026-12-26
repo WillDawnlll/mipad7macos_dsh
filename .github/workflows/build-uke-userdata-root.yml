@@ -86,6 +86,13 @@ jobs:
           set -euo pipefail
           ./unixnu fetch sm7675 -D ../device
 
+      - name: Assemble target tree
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu tree -D ../device
+          test -f out/uke/macos-27.3-uke/uke-macos/tree/scripts/policies/26C5035r/OS/verification.json
+
       - name: Fetch IPSW disk images (OS, SystemOS, App)
         working-directory: UniXNU
         run: |
