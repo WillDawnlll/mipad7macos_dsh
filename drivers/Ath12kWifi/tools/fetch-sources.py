@@ -56,12 +56,24 @@ def resolve_archive(source, check_only):
         if check_only:
             raise SystemExit(f"missing source archive: {archive}")
         temporary = archive.with_suffix(".part")
-        with urllib.request.urlopen(source["url"], timeout=45) as response, temporary.open("wb") as output:
-            while True:
-                chunk = response.read(1024 * 1024)
-                if not chunk:
-                    break
-                output.write(chunk)
+        import time
+        last_exc = None
+        for attempt in range(5):
+            try:
+                with urllib.request.urlopen(source["url"], timeout=120) as response, temporary.open("wb") as output:
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        output.write(chunk)
+                last_exc = None
+                break
+            except Exception as exc:
+                last_exc = exc
+                temporary.unlink(missing_ok=True)
+                time.sleep(5 * (attempt + 1))
+        if last_exc is not None:
+            raise last_exc
         if hashlib.sha256(temporary.read_bytes()).hexdigest() != source["sha256"]:
             temporary.unlink()
             raise SystemExit("supplicant archive hash mismatch")
