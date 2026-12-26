@@ -267,3 +267,7 @@ zzzzzzzzzz-sheng-sigp-reinit-assert.patch
 # uke-vm-align-16k: opt-in (boot-arg vm-align-16k=1) 16 KB virtual-address alignment for
 # >=16 KB non-fixed userland VM_FLAGS_ANYWHERE mappings on 4 KB hardware-page ARM64.
 ../xnu-12377/uke-vm-align-16k.patch
+
+# uke-gunyah-cma: opt-in movable/pseudo-CMA window for Gunyah guests; defines
+# uke_gunyah_cma_info/alloc_contig/free_contig used by UkeGunyahProbe.
+../xnu-12377/uke-gunyah-cma.patch
