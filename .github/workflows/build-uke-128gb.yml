@@ -423,6 +423,7 @@ jobs:
           set -euo pipefail
           ./unixnu ipsw fetch StaticTrustCache Cryptex1,SystemTrustCache Cryptex1,AppTrustCache -D ../device
           ls -l out/ipsw/26C5035r/*trustcache
+          mkdir -p "$GITHUB_WORKSPACE/out"
           python3 scripts/bundle-ipsw-trust.py "$GITHUB_WORKSPACE/out/trust_bundle.bin" \
             out/ipsw/26C5035r/141-22233-021.dmg.aea.trustcache \
             out/ipsw/26C5035r/141-22145-021.dmg.aea.trustcache \
