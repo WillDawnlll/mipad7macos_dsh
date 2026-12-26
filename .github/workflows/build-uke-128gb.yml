@@ -417,6 +417,18 @@ jobs:
               p.write_text(s)
               print('board.toml: [payload.install] added (data-reset=1)')
           PY
+      - name: fetch Apple trustcache components and build payload trust bundle
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu ipsw fetch StaticTrustCache Cryptex1,SystemTrustCache Cryptex1,AppTrustCache -D ../device
+          ls -l out/ipsw/26C5035r/*trustcache
+          python3 scripts/bundle-ipsw-trust.py "$GITHUB_WORKSPACE/out/trust_bundle.bin" \
+            out/ipsw/26C5035r/141-22233-021.dmg.aea.trustcache \
+            out/ipsw/26C5035r/141-22145-021.dmg.aea.trustcache \
+            out/ipsw/26C5035r/141-22106-021.dmg.trustcache
+          ls -l "$GITHUB_WORKSPACE/out/trust_bundle.bin"
+
       - name: package with fresh 80 GiB Data seed (auto-login)
         working-directory: device
         env:
@@ -433,6 +445,7 @@ jobs:
           # Merged line: 978 bytes; the data-reset=1 install choice appends 13 more (991, the cap is 1000).
           scripts/package.sh --os macos-27.3-uke --uefi ../uefi-uke \
             --data-ramdisk "$UKE_DATA_SEED" \
+            --trust-cache "$GITHUB_WORKSPACE/out/trust_bundle.bin" \
             --kernel-arg=-v \
             --kernel-arg=-uketextconsole \
             --kernel-arg=gpu-metal=2 \
