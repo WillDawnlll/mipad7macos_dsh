@@ -122,9 +122,10 @@ jobs:
               ('SystemOS', '141-22145-021.dmg'),
               ('App', '141-22106-021.dmg'),
           ]
-          policy_root = Path('out/uke/macos-27.3-uke/uke-macos/tree/scripts/policies/26C5035r')
-          device_policies = Path('../device/scripts/policies/26C5035r')
-          import shutil
+          import os, shutil
+          workspace = Path(os.environ['GITHUB_WORKSPACE'])
+          policy_root = workspace / 'UniXNU/out/uke/macos-27.3-uke/uke-macos/tree/scripts/policies/26C5035r'
+          device_policies = workspace / 'device/scripts/policies/26C5035r'
           for _name in ('OS', 'SystemOS', 'App'):
               _src = device_policies / _name
               _dst = policy_root / _name
@@ -132,6 +133,7 @@ jobs:
               for _f in ('manifest.header.bin', 'trusted-key.bin', 'verification.json'):
                   if (_src / _f).is_file():
                       shutil.copy2(_src / _f, _dst / _f)
+              print('policy sync', _name, (_dst / 'manifest.header.bin').read_bytes()[:8])
           for name, filename in pairs:
               img = cache / filename
               policy = policy_root / name
