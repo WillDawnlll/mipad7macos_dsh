@@ -82,7 +82,7 @@ jobs:
           test -f "$OS"
           echo "OS image: $OS"
           # Sync official UniXNU/UniXNU scripts/seed-data-grow.py (adds wait_for_container 30s retry on macos-26).
-          curl -fsSL https://raw.githubusercontent.com/UniXNU/UniXNU/main/scripts/seed-data-grow.py -o scripts/seed-data-grow.py
+          curl -fsSL https://raw.githubusercontent.com/TongHuaQWQ/UniXNU/macos/scripts/seed-data-grow.py -o scripts/seed-data-grow.py
           mkdir -p build/macos-data-seed
           sudo python3 scripts/make-macos-data-seed.py "$OS" build/macos-data-seed/data.dbr \
             --gib "${{ inputs.data_gib || '192' }}" \

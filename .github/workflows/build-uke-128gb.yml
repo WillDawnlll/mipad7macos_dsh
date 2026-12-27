@@ -53,7 +53,8 @@ jobs:
       - name: Check out the device firmware
         uses: actions/checkout@v4
         with:
-          repository: Allenwdk/uefi-uke
+          repository: TongHuaQWQ/uefi-uke
+          ref: uke
           path: uefi-uke
           submodules: recursive
 
@@ -78,6 +79,12 @@ jobs:
               print('RAW.inc: SecParti gate already present')
           dsc = pathlib.Path('uefi-uke/Platforms/Xiaomi/ukePkg/uke.dsc')
           d = dsc.read_text()
+          # TongHuaQWQ/uefi-uke's uke branch still enables the vendor ButtonsDxe;
+          # keep the open-source UkeButtonsDxe instead (verified in BRINGUP 1.1).
+          d2 = d.replace('UKE_VENDOR_BUTTONS             = 1', 'UKE_VENDOR_BUTTONS             = 0')
+          if d2 != d:
+              d = d2
+              print('patched uke.dsc: UKE_VENDOR_BUTTONS=0 (UkeButtonsDxe remains)')
           override = 'PlatformPeiLib|SiliciumNullPkg/Library/PlatformPeiLibNull/PlatformPeiLibNull.inf'
           if override not in d:
               anchor = '  MemoryMapLib|ukePkg/Library/MemoryMapLib/MemoryMapLib.inf\n'
@@ -175,7 +182,7 @@ jobs:
           test -f "$OS"
           echo "OS image: $OS"
           # Official script carries the macos-26 wait_for_container retry (30 s).
-          curl -fsSL https://raw.githubusercontent.com/UniXNU/UniXNU/main/scripts/seed-data-grow.py -o scripts/seed-data-grow.py
+          curl -fsSL https://raw.githubusercontent.com/TongHuaQWQ/UniXNU/macos/scripts/seed-data-grow.py -o scripts/seed-data-grow.py
           mkdir -p build/macos-data-seed
           sudo python3 scripts/make-macos-data-seed.py "$OS" build/macos-data-seed/data.dbr \
             --gib 80 \

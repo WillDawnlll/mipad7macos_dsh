@@ -78,8 +78,8 @@ jobs:
       - name: Check out UniXNU
         uses: actions/checkout@v4
         with:
-          repository: Allenwdk/UniXNU
-          ref: uke-gpu
+          repository: TongHuaQWQ/UniXNU
+          ref: macos
           path: UniXNU
 
       - name: Record the UniXNU revision
@@ -229,8 +229,8 @@ jobs:
       - name: Check out UniXNU
         uses: actions/checkout@v4
         with:
-          repository: Allenwdk/UniXNU
-          ref: uke-gpu
+          repository: TongHuaQWQ/UniXNU
+          ref: macos
           path: UniXNU
 
       - name: Record the UniXNU revision
