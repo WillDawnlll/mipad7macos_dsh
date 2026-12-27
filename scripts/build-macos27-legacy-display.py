@@ -903,7 +903,7 @@ if (KITS / 'ButtonProbe.cpp').is_file():
 if (KITS / 'UkeDpu9Backend.cpp').is_file():
     DPU9_OUT = OUT / 'dpu9'
     DPU9_OUT.mkdir(exist_ok=True)
-    dpu9_inc = ROOT / 'kits/Sm8550Dpu9'
+    dpu9_inc = KITS.resolve().parent / 'kits/Sm8550Dpu9'
     compile_cpp(KITS / 'UkeDpu9Backend.cpp', DPU9_OUT / 'UkeDpu9Backend.o',
                 ('-Oz', '-I', str(KITS), '-I', str(ROOT / 'drivers/GopFramebuffer'), '-I', str(dpu9_inc)))
     extra_objects.append(DPU9_OUT / 'UkeDpu9Backend.o')
