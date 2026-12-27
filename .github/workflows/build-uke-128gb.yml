@@ -42,7 +42,6 @@ jobs:
           repository: Allenwdk/UniXNU
           ref: uke-gpu
           path: UniXNU
-          submodules: recursive
 
       - name: Check out the SM7675 SoC layer
         uses: actions/checkout@v4
