@@ -85,6 +85,26 @@ jobs:
           if d2 != d:
               d = d2
               print('patched uke.dsc: UKE_VENDOR_BUTTONS=0 (UkeButtonsDxe remains)')
+          # TongHuaQWQ/uefi-uke@uke splits mpss_region@8bc00000 into a reclaim
+          # Conv window + guard; check-uke.py and the stock UEFI DTB require the
+          # full 0xCD00000 no-map reservation. Restore the full reservation row.
+          import re as _re
+          mm = pathlib.Path('uefi-uke/Platforms/Xiaomi/ukePkg/Library/MemoryMapLib/MemoryMapLib.c')
+          ms = mm.read_text()
+          if 'mpss_region@8bc00000' not in ms:
+              lines = ms.splitlines(True)
+              out = []
+              replaced = False
+              for line in lines:
+                  if 'mpss_region_reclaim@8bc00000' in line or 'mpss_region_guard@98800000' in line:
+                      if not replaced:
+                          out.append('  {"mpss_region@8bc00000", 0x8BC00000, 0x0CD00000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},\n')
+                          replaced = True
+                      continue
+                  out.append(line)
+              assert replaced, 'mpss_region reclaim/guard rows not found'
+              mm.write_text(''.join(out))
+              print('patched MemoryMapLib: restored full mpss_region@8bc00000 reservation')
           override = 'PlatformPeiLib|SiliciumNullPkg/Library/PlatformPeiLibNull/PlatformPeiLibNull.inf'
           if override not in d:
               anchor = '  MemoryMapLib|ukePkg/Library/MemoryMapLib/MemoryMapLib.inf\n'
