@@ -899,6 +899,31 @@ if (KITS / 'ButtonProbe.cpp').is_file():
     extra_objects.append(BTN_OUT / 'ButtonProbe.o')
     print('Buttons(SPMI/PDC): compiled ButtonProbe')
 
+# SM7675 DPU 9.x UBWC 4.0 direct-scanout backend + hw.unixnu_dpu_ubwc_scanout sysctl.
+PKG = ROOT / 'package'
+if (PKG / 'UkeDpu9Backend.cpp').is_file():
+    DPU9_OUT = OUT / 'dpu9'
+    DPU9_OUT.mkdir(exist_ok=True)
+    dpu9_inc = ROOT / 'kits/Sm8550Dpu9'
+    compile_cpp(PKG / 'UkeDpu9Backend.cpp', DPU9_OUT / 'UkeDpu9Backend.o',
+                ('-Oz', '-I', str(PKG), '-I', str(ROOT / 'drivers/GopFramebuffer'), '-I', str(dpu9_inc)))
+    extra_objects.append(DPU9_OUT / 'UkeDpu9Backend.o')
+    if (PKG / 'UkeDpu9Sysctl.c').is_file():
+        recs = list((ROOT / 'build/xnu/ios-obj').rglob('bsd/DEVELOPMENT/kern_sysctl.o.json'))
+        assert recs, 'kern_sysctl.o.json missing'
+        bsd_rec = json.loads(recs[0].read_text().rstrip().rstrip(','))
+        bsd_cmd = [bsd_rec['arguments'][0], '-xc', str(PKG / 'UkeDpu9Sysctl.c'), '-o', str(DPU9_OUT / 'UkeDpu9Sysctl.o')]
+        skip = False
+        for a in bsd_rec['arguments'][1:]:
+            if skip: skip = False; continue
+            if a in ('-o', '-MF', '-MT', '-MQ', '-c') and a != '-c': skip = True; continue
+            if a == '-c': bsd_cmd.append(a); continue
+            if a.endswith('.c') or a.endswith('.o') or a == '-MD' or a == '-MMD' or a == '-MP' or a.startswith('-Werror'): continue
+            bsd_cmd.append(a)
+        run(bsd_cmd, cwd=bsd_rec['directory'])
+        extra_objects.append(DPU9_OUT / 'UkeDpu9Sysctl.o')
+    print('DPU9(UkeDpu9Backend): compiled SM7675 DPU 9.x UBWC 4.0 backend + sysctl')
+
 # Platform sleep & lid wake coordinator (UkeSleep.cpp -> ArmCpuSleep.h + ButtonProbe + KeyboardProbe + Backlight).
 if (KITS / 'UkeSleep.cpp').is_file():
     SLEEP_OUT = OUT / 'sleep'
