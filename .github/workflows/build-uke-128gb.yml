@@ -91,7 +91,7 @@ jobs:
           import re as _re
           mm = pathlib.Path('uefi-uke/Platforms/Xiaomi/ukePkg/Library/MemoryMapLib/MemoryMapLib.c')
           ms = mm.read_text()
-          if 'mpss_region@8bc00000' not in ms:
+          if 'mpss_region_reclaim@8bc00000' in ms or 'mpss_region_guard@98800000' in ms:
               lines = ms.splitlines(True)
               out = []
               replaced = False
