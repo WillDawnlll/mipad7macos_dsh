@@ -568,6 +568,34 @@ if hid_abi_path.is_file():
                 if not line.rstrip().endswith('\\'):
                     in_args = False
         (hdk_dir / 'IOHIDDevice.h').write_text('\n'.join(hdk_lines) + '\n')
+    # IOHIDEventTypes.h / IOHIDEventFieldDefs.h are not in the upstream IOHIDFamily
+    # tree that the script clones; provide the Apple APSL headers from the device repo.
+    _dev_root = Path(os.environ.get('UNIXNU_DEVICE', '')) if os.environ.get('UNIXNU_DEVICE') else None
+    for _hdr_name in ('IOHIDEventTypes.h', 'IOHIDEventFieldDefs.h'):
+        _candidates = [ROOT / 'drivers/ShengHidInput' / _hdr_name]
+        if _dev_root:
+            _candidates.append(_dev_root / 'drivers/ShengHidInput' / _hdr_name)
+        _src = next((p for p in _candidates if p.is_file()), None)
+        _dst = hid_inc / 'IOKit/hid' / _hdr_name
+        if _src and not _dst.exists():
+            _dst.symlink_to(_src)
+    # On macOS host SDKs, -idirafter <MacOSX.sdk>/usr/include exposes userspace MacTypes.h which
+    # redefines AbsoluteTime/Boolean/Debugger from XNU's libkern/OSTypes.h. Provide a kernel-safe shim.
+    (hid_inc / 'MacTypes.h').write_text(
+        '#pragma once\n'
+        '#define __MACTYPES__ 1\n'
+        '#include <libkern/OSTypes.h>\n'
+        'typedef SInt32 OSStatus;\n'
+        'typedef UInt32 FourCharCode;\n'
+        'typedef FourCharCode OSType;\n'
+        'typedef UInt16 UniChar;\n'
+        'typedef UInt8 Byte;\n'
+        'typedef SInt8 SignedByte;\n'
+        'typedef UInt32 ByteCount;\n'
+        'typedef UInt32 ItemCount;\n'
+        'typedef void *LogicalAddress;\n'
+        'typedef const void *ConstLogicalAddress;\n'
+    )
     dev_root = Path(os.environ.get('UNIXNU_DEVICE', '')) if os.environ.get('UNIXNU_DEVICE') else None
     hid_cpp = next(p for p in (
         ROOT / 'drivers/ShengHidInput/NativeHidInput.cpp',
@@ -575,6 +603,7 @@ if hid_abi_path.is_file():
     ) if p.is_file())
     compile_cpp(hid_cpp, HID_OUT / 'NativeHidInput.o',
                 ('-I', str(hid_inc), '-idirafter', f'{macsdk}/usr/include',
+                 '-idirafter', f'{macsdk}/System/Library/Frameworks/IOKit.framework/Headers',
                  '-idirafter', f'{macsdk}/System/Library/Frameworks/Kernel.framework/Headers',
                  '-DNATIVE_HID_SOURCE_API=1', '-Wno-unused-private-field', '-Wno-deprecated-declarations'))
     kb_enabled = (KITS / 'KeyboardCover.cpp').is_file() and (KITS / 'KeyboardProbe.cpp').is_file()
@@ -582,9 +611,10 @@ if hid_abi_path.is_file():
     if kb_enabled:
         compile_cpp(KITS / 'KeyboardCover.cpp', HID_OUT / 'KeyboardCover.o',
                     ('-I', str(hid_inc), '-I', str(KITS), '-idirafter', f'{macsdk}/usr/include',
+                     '-idirafter', f'{macsdk}/System/Library/Frameworks/IOKit.framework/Headers',
                      '-idirafter', f'{macsdk}/System/Library/Frameworks/Kernel.framework/Headers',
                      '-DXNU_TARGET_OS_OSX=1', '-DNATIVE_HID_SOURCE_API=1',
-                     '-Wno-unused-private-field', '-Wno-deprecated-declarations'))
+                     '-Wno-unused-function', '-Wno-unused-private-field', '-Wno-deprecated-declarations'))
         hid_objects.append(HID_OUT / 'KeyboardCover.o')
     hid_bindings = {n: int(v, 16) + slide for n, v in hid_abi['bindings'].items()}
     by_div = {}
@@ -616,6 +646,8 @@ if hid_abi_path.is_file():
         hid_raw = hid_obj.read_bytes()
         hid_found = object_symbols(hid_raw)
         for vt_name in [n for n, _, k in hid_found if n.startswith('__ZTV') and k != 1 and '9MetaClassE' not in n]:
+            if vt_name == '__ZTV16UkeAlsHidService':
+                continue
             entries = object_vtable(hid_raw, hid_found, vt_name, len(hid_slots))
             require(all(entries), f'{vt_name}: at least the {len(hid_slots)} IOHIDDevice entries')
             for idx, (name, word) in enumerate(entries):

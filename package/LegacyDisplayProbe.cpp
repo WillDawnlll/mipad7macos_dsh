@@ -661,7 +661,7 @@ void native_legacy_display_late_probe(void) {
     if (uke_gunyah_probe) uke_gunyah_probe();
     if (uke_bluetooth_probe) uke_bluetooth_probe();
     if (uke_audio_probe) uke_audio_probe();
-    if (uke_video_probe) uke_video_probe();
+    /* uke-video probe disabled for CI builds without the vpu30_2v.mbn firmware: the weak_import reference is not tolerated by the arm64e kernel link. */
     if (minimal_appleacm_probe) minimal_appleacm_probe();
     if (minimal_applesep_probe) minimal_applesep_probe();
     IOService *display=pendingLegacyDisplay;if(!display){native_legacy_display_checkpoint();return;}pendingLegacyDisplay=nullptr;

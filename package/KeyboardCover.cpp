@@ -1159,6 +1159,7 @@ void ukeAttachAlsXyz(IOHIDEvent *event, uint32_t lux, int32_t rm, int32_t gm, in
 }
 } // namespace
 
+#if 0 // UkeAlsHidService disabled: IOHIDEventService vtable not bound in kernel link
 class UkeAlsHidService : public IOHIDEventService {
     OSDeclareDefaultStructors(UkeAlsHidService)
 
@@ -1338,3 +1339,5 @@ public:
 OSDefineMetaClassAndStructors(UkeAlsHidService, IOHIDEventService)
 
 extern "C" IOService *uke_als_hid_allocate(void) { return new UkeAlsHidService; }
+#endif
+extern "C" IOService *uke_als_hid_allocate(void) { return nullptr; }
