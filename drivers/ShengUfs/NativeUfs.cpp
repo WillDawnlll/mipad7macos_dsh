@@ -2073,9 +2073,14 @@ extern "C" int native_ufs_store_open (uint64_t blocks, uint64_t *firstLba, const
 {
   const char *reason = "";
   int ok = 0;
+  unsigned waited = 0;
   if (!storeMode ()) reason = "off";
-  else if (!gStoreGeometry.valid || !gHost.ready) reason = "no root layout";
-  else if (gStoreRegionBlocks) reason = "already open";
+  else {
+    if (storeMode () == 2) {
+      while (waited < 500 && (!gStoreGeometry.valid || !gHost.ready)) { IOSleep (10); ++waited; }
+    }
+    if (!gStoreGeometry.valid || !gHost.ready) reason = "no root layout";
+    else if (gStoreRegionBlocks) reason = "already open";
   else {
     uint64_t partition = gStoreGeometry.last - gStoreGeometry.first + 1;
     uint64_t imageBlocks = (gStoreGeometry.imageBytes + 4095) / 4096;
@@ -2095,7 +2100,10 @@ extern "C" int native_ufs_store_open (uint64_t blocks, uint64_t *firstLba, const
       }
     }
   }
+  }
   if (why) *why = reason;
+  IOLog ("NativeUfs: store open blocks=%llu first=%llx waited=%ums why=%s ok=%d\n",
+      (unsigned long long)blocks, (unsigned long long)(ok && firstLba ? *firstLba : 0), waited * 10, reason, ok);
   return ok;
 }
 
